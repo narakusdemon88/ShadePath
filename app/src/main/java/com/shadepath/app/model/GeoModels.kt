@@ -1,12 +1,35 @@
 package com.shadepath.app.model
 
+import kotlin.math.asin
 import kotlin.math.cos
 import kotlin.math.hypot
+import kotlin.math.pow
+import kotlin.math.sin
+import kotlin.math.sqrt
 
 /** Geographic coordinate in decimal degrees (WGS84). */
 data class LatLng(
     val lat: Double,
     val lon: Double
+) {
+    /** Great-circle distance in meters using the Haversine formula. */
+    fun distanceMetersTo(other: LatLng): Double {
+        val earthRadiusM = 6_371_000.0
+        val dLat = Math.toRadians(other.lat - lat)
+        val dLon = Math.toRadians(other.lon - lon)
+        val lat1 = Math.toRadians(lat)
+        val lat2 = Math.toRadians(other.lat)
+        val a = sin(dLat / 2.0).pow(2) + cos(lat1) * cos(lat2) * sin(dLon / 2.0).pow(2)
+        return 2.0 * earthRadiusM * asin(sqrt(a.coerceIn(0.0, 1.0)))
+    }
+}
+
+/** A live GPS or network location fix from the device. */
+data class UserLocationFix(
+    val coord: LatLng,
+    val accuracyMeters: Float = 0f,
+    val bearingDeg: Float? = null,
+    val timestampMs: Long = 0L
 )
 
 /**
