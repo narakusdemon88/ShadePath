@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.shadepath.app.data.OverpassRepository
 import com.shadepath.app.data.SampleCityData
 import com.shadepath.app.data.TokyoRegion
+import com.shadepath.app.location.DeviceLocationTracker
 import com.shadepath.app.model.CityDataset
 import com.shadepath.app.model.ComputedRoute
 import com.shadepath.app.model.DataSourceKind
@@ -16,6 +17,7 @@ import com.shadepath.app.model.MapTapTarget
 import com.shadepath.app.model.RouteType
 import com.shadepath.app.model.ShadowScene
 import com.shadepath.app.model.SolarPosition
+import com.shadepath.app.model.UserLocationFix
 import com.shadepath.app.routing.ShadeRouter
 import com.shadepath.app.solar.ShadowEngine
 import com.shadepath.app.solar.SolarPositionCalculator
@@ -30,6 +32,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import java.time.LocalTime
+import kotlin.math.roundToInt
 
 data class ShadePathUiState(
     val mapMode: MapMode = MapMode.LIVE_OSM,
@@ -39,6 +42,8 @@ data class ShadePathUiState(
     val activeRadiusMeters: Double = TokyoRegion.DEFAULT_PRESET.radiusMeters,
     val originNodeId: String,
     val destinationNodeId: String,
+    val isGpsOriginActive: Boolean = false,
+    val isGpsDestinationActive: Boolean = false,
     val selectedDate: LocalDate,
     val minutesOfDay: Int,
     val isAnimatingSun: Boolean = false,
@@ -57,7 +62,12 @@ data class ShadePathUiState(
     val isSearchingPlace: Boolean = false,
     val osmCenter: LatLng = TokyoRegion.DEFAULT_PRESET.center,
     /** Monotonically incremented whenever the map should programmatically recenter. */
-    val cameraMoveVersion: Int = 0
+    val cameraMoveVersion: Int = 0,
+    val userLocation: UserLocationFix? = null,
+    val isLocationTracking: Boolean = false,
+    val isWaitingForGpsFix: Boolean = false,
+    val locationPermissionGranted: Boolean = false,
+    val locationStatusMessage: String? = null
 ) {
     val selectedRoute: ComputedRoute?
         get() = routes.find { it.type == selectedRouteType } ?: routes.firstOrNull()
@@ -66,10 +76,20 @@ data class ShadePathUiState(
         get() = routes.find { it.type == RouteType.SHORTEST } ?: routes.firstOrNull()
 
     val originLabel: String
-        get() = activeCity.landmarks.find { it.nodeId == originNodeId }?.name ?: "Start Point"
+        get() = if (isGpsOriginActive) {
+            val acc = userLocation?.accuracyMeters?.roundToInt()?.takeIf { it > 0 }
+            if (acc != null) "My Location (±${acc}m)" else "My Location"
+        } else {
+            activeCity.landmarks.find { it.nodeId == originNodeId }?.name ?: "Start Point"
+        }
 
     val destinationLabel: String
-        get() = activeCity.landmarks.find { it.nodeId == destinationNodeId }?.name ?: "End Point"
+        get() = if (isGpsDestinationActive) {
+            val acc = userLocation?.accuracyMeters?.roundToInt()?.takeIf { it > 0 }
+            if (acc != null) "My Location (±${acc}m)" else "My Location"
+        } else {
+            activeCity.landmarks.find { it.nodeId == destinationNodeId }?.name ?: "End Point"
+        }
 
     val dataStatusSummary: String
         get() = when (activeCity.dataSource) {
@@ -121,12 +141,28 @@ class ShadePathViewModel(application: Application) : AndroidViewModel(applicatio
     )
     val uiState: StateFlow<ShadePathUiState> = _uiState.asStateFlow()
 
+    private val locationTracker = DeviceLocationTracker(application.applicationContext)
+
+    private enum class PendingGpsAction {
+        CENTER_AND_SET_ORIGIN,
+        SET_ORIGIN,
+        SET_DESTINATION
+    }
+
     private var animationJob: Job? = null
     private var recomputeJob: Job? = null
     private var loadJob: Job? = null
+    private var pendingGpsAction: PendingGpsAction? = null
+    private var pendingSnapCoord: LatLng? = null
+    private var pendingSnapTarget: MapTapTarget = MapTapTarget.NONE
 
     init {
         OverpassRepository.initCache(application.filesDir)
+        val hasPerm = locationTracker.hasLocationPermission()
+        _uiState.update { it.copy(locationPermissionGranted = hasPerm) }
+        if (hasPerm && locationTracker.isLocationEnabled()) {
+            startLocationTracking(silent = true)
+        }
         // Automatically load real OpenStreetMap data for Fuchu Station on launch (cached after first fetch)
         selectAreaPreset(TokyoRegion.DEFAULT_PRESET, forceRefresh = false)
     }
@@ -185,7 +221,9 @@ class ShadePathViewModel(application: Application) : AndroidViewModel(applicatio
         _uiState.update {
             it.copy(
                 originNodeId = it.destinationNodeId,
-                destinationNodeId = it.originNodeId
+                destinationNodeId = it.originNodeId,
+                isGpsOriginActive = it.isGpsDestinationActive,
+                isGpsDestinationActive = it.isGpsOriginActive
             )
         }
         scheduleRecompute()
@@ -193,11 +231,14 @@ class ShadePathViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun setOriginNode(nodeId: String) {
         val state = _uiState.value
-        val newDest = if (nodeId == state.destinationNodeId) state.originNodeId else state.destinationNodeId
+        val swapped = nodeId == state.destinationNodeId
+        val newDest = if (swapped) state.originNodeId else state.destinationNodeId
         _uiState.update {
             it.copy(
                 originNodeId = nodeId,
                 destinationNodeId = newDest,
+                isGpsOriginActive = false,
+                isGpsDestinationActive = if (swapped) it.isGpsOriginActive else it.isGpsDestinationActive,
                 mapTapTarget = MapTapTarget.NONE,
                 showLocationPickerFor = MapTapTarget.NONE
             )
@@ -207,11 +248,14 @@ class ShadePathViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun setDestinationNode(nodeId: String) {
         val state = _uiState.value
-        val newOrigin = if (nodeId == state.originNodeId) state.destinationNodeId else state.originNodeId
+        val swapped = nodeId == state.originNodeId
+        val newOrigin = if (swapped) state.destinationNodeId else state.originNodeId
         _uiState.update {
             it.copy(
                 originNodeId = newOrigin,
                 destinationNodeId = nodeId,
+                isGpsOriginActive = if (swapped) it.isGpsDestinationActive else it.isGpsOriginActive,
+                isGpsDestinationActive = false,
                 mapTapTarget = MapTapTarget.NONE,
                 showLocationPickerFor = MapTapTarget.NONE
             )
@@ -303,7 +347,9 @@ class ShadePathViewModel(application: Application) : AndroidViewModel(applicatio
         label: String = "Tokyo Area",
         radiusMeters: Double = 440.0,
         forceRefresh: Boolean = false,
-        recenterCamera: Boolean = true
+        recenterCamera: Boolean = true,
+        snapTargetAfterLoad: MapTapTarget = MapTapTarget.NONE,
+        snapCoordAfterLoad: LatLng? = null
     ) {
         if (!TokyoRegion.isInsideTokyoRegion(center)) {
             _uiState.update {
@@ -311,6 +357,9 @@ class ShadePathViewModel(application: Application) : AndroidViewModel(applicatio
             }
             return
         }
+
+        pendingSnapTarget = snapTargetAfterLoad
+        pendingSnapCoord = snapCoordAfterLoad
 
         loadJob?.cancel()
         loadJob = viewModelScope.launch {
@@ -330,12 +379,34 @@ class ShadePathViewModel(application: Application) : AndroidViewModel(applicatio
                 forceRefresh = forceRefresh
             )
             result.onSuccess { city ->
+                val snapTarget = pendingSnapTarget
+                val snapCoord = pendingSnapCoord
+                pendingSnapTarget = MapTapTarget.NONE
+                pendingSnapCoord = null
+
+                val snappedNodeId = if (snapCoord != null && snapTarget != MapTapTarget.NONE) {
+                    ShadeRouter.findNearestNodeId(city, city.projection.toLocal(snapCoord))
+                } else null
+
+                val originId = when {
+                    snapTarget == MapTapTarget.ORIGIN && snappedNodeId != null -> snappedNodeId
+                    else -> city.defaultOriginId
+                }
+                val destId = when {
+                    snapTarget == MapTapTarget.DESTINATION && snappedNodeId != null -> snappedNodeId
+                    snapTarget == MapTapTarget.ORIGIN && snappedNodeId == city.defaultDestinationId ->
+                        city.graph.nodes.keys.firstOrNull { it != originId } ?: city.defaultDestinationId
+                    else -> city.defaultDestinationId
+                }
+
                 _uiState.update {
                     it.copy(
                         isLoadingOsm = false,
                         activeCity = city,
-                        originNodeId = city.defaultOriginId,
-                        destinationNodeId = city.defaultDestinationId,
+                        originNodeId = originId,
+                        destinationNodeId = destId,
+                        isGpsOriginActive = snapTarget == MapTapTarget.ORIGIN && snappedNodeId != null,
+                        isGpsDestinationActive = snapTarget == MapTapTarget.DESTINATION && snappedNodeId != null,
                         osmError = null,
                         mapMode = MapMode.LIVE_OSM,
                         cameraMoveVersion = if (recenterCamera) it.cameraMoveVersion + 1 else it.cameraMoveVersion
@@ -343,6 +414,8 @@ class ShadePathViewModel(application: Application) : AndroidViewModel(applicatio
                 }
                 recomputeNow()
             }.onFailure { err ->
+                pendingSnapTarget = MapTapTarget.NONE
+                pendingSnapCoord = null
                 _uiState.update {
                     it.copy(
                         isLoadingOsm = false,
@@ -350,6 +423,214 @@ class ShadePathViewModel(application: Application) : AndroidViewModel(applicatio
                     )
                 }
             }
+        }
+    }
+
+    // --- Live GPS Location Controls ---
+
+    fun hasLocationPermission(): Boolean = locationTracker.hasLocationPermission()
+
+    fun onLocationPermissionResult(granted: Boolean) {
+        _uiState.update { it.copy(locationPermissionGranted = granted) }
+        if (granted) {
+            startLocationTracking(silent = false)
+        } else {
+            pendingGpsAction = null
+            _uiState.update {
+                it.copy(
+                    isLocationTracking = false,
+                    isWaitingForGpsFix = false,
+                    locationStatusMessage = "Location permission denied. Enable it in Settings to use live GPS."
+                )
+            }
+        }
+    }
+
+    fun onMyLocationButtonClick() {
+        _uiState.update { it.copy(locationStatusMessage = null, showLocationPickerFor = MapTapTarget.NONE) }
+        pendingGpsAction = PendingGpsAction.CENTER_AND_SET_ORIGIN
+        if (!locationTracker.hasLocationPermission()) return
+
+        val existingFix = _uiState.value.userLocation
+        if (!_uiState.value.isLocationTracking) {
+            startLocationTracking(silent = false)
+        }
+        if (existingFix != null) {
+            applyGpsAction(existingFix, PendingGpsAction.CENTER_AND_SET_ORIGIN)
+            pendingGpsAction = null
+        } else {
+            _uiState.update {
+                it.copy(
+                    isWaitingForGpsFix = true,
+                    locationStatusMessage = "Getting your GPS location…"
+                )
+            }
+        }
+    }
+
+    fun useCurrentLocationAs(target: MapTapTarget) {
+        val action = if (target == MapTapTarget.DESTINATION) {
+            PendingGpsAction.SET_DESTINATION
+        } else {
+            PendingGpsAction.SET_ORIGIN
+        }
+        pendingGpsAction = action
+        _uiState.update {
+            it.copy(
+                showLocationPickerFor = MapTapTarget.NONE,
+                mapTapTarget = MapTapTarget.NONE,
+                locationStatusMessage = null
+            )
+        }
+        if (!locationTracker.hasLocationPermission()) return
+
+        val existingFix = _uiState.value.userLocation
+        if (!_uiState.value.isLocationTracking) {
+            startLocationTracking(silent = false)
+        }
+        if (existingFix != null) {
+            applyGpsAction(existingFix, action)
+            pendingGpsAction = null
+        } else {
+            _uiState.update {
+                it.copy(
+                    isWaitingForGpsFix = true,
+                    locationStatusMessage = "Getting your GPS location…"
+                )
+            }
+        }
+    }
+
+    fun startLocationTracking(silent: Boolean) {
+        val started = locationTracker.startUpdates(
+            onFix = { fix -> onNewLocationFix(fix) },
+            onUnavailable = { message ->
+                pendingGpsAction = null
+                _uiState.update {
+                    it.copy(
+                        isLocationTracking = false,
+                        isWaitingForGpsFix = false,
+                        locationStatusMessage = if (silent) null else message
+                    )
+                }
+            }
+        )
+        _uiState.update {
+            it.copy(
+                isLocationTracking = started,
+                isWaitingForGpsFix = started && it.userLocation == null && !silent
+            )
+        }
+    }
+
+    fun pauseLocationUpdates() {
+        locationTracker.stopUpdates()
+    }
+
+    fun resumeLocationUpdatesIfTracking() {
+        if (_uiState.value.isLocationTracking && locationTracker.hasLocationPermission()) {
+            startLocationTracking(silent = true)
+        }
+    }
+
+    fun dismissLocationMessage() {
+        _uiState.update { it.copy(locationStatusMessage = null) }
+    }
+
+    private fun onNewLocationFix(fix: UserLocationFix) {
+        _uiState.update {
+            it.copy(
+                userLocation = fix,
+                isWaitingForGpsFix = false,
+                locationStatusMessage = if (it.isWaitingForGpsFix) null else it.locationStatusMessage
+            )
+        }
+
+        val action = pendingGpsAction
+        if (action != null) {
+            pendingGpsAction = null
+            applyGpsAction(fix, action)
+        }
+    }
+
+    private fun applyGpsAction(fix: UserLocationFix, action: PendingGpsAction) {
+        val target = if (action == PendingGpsAction.SET_DESTINATION) {
+            MapTapTarget.DESTINATION
+        } else {
+            MapTapTarget.ORIGIN
+        }
+
+        if (!TokyoRegion.isInsideTokyoRegion(fix.coord)) {
+            _uiState.update {
+                it.copy(
+                    locationStatusMessage = "GPS is outside Tokyo & suburbs—staying in ${it.activeCity.name.replace(" (Offline Preview)", "")}."
+                )
+            }
+            return
+        }
+
+        val state = _uiState.value
+        val needsReload = DeviceLocationTracker.shouldReloadAreaForLocation(
+            userCoord = fix.coord,
+            loadedCenter = state.activeCity.origin,
+            loadedRadiusMeters = state.activeRadiusMeters
+        )
+
+        if (needsReload) {
+            _uiState.update {
+                it.copy(
+                    osmCenter = fix.coord,
+                    cameraMoveVersion = it.cameraMoveVersion + 1,
+                    locationStatusMessage = "Loading streets near your location…"
+                )
+            }
+            loadLiveOsmArea(
+                center = fix.coord,
+                label = "Near You",
+                radiusMeters = 450.0,
+                forceRefresh = false,
+                recenterCamera = true,
+                snapTargetAfterLoad = target,
+                snapCoordAfterLoad = fix.coord
+            )
+        } else {
+            val nearest = ShadeRouter.findNearestNodeId(
+                state.activeCity,
+                state.activeCity.projection.toLocal(fix.coord)
+            ) ?: return
+
+            if (target == MapTapTarget.ORIGIN) {
+                val newDest = if (nearest == state.destinationNodeId) {
+                    state.activeCity.graph.nodes.keys.firstOrNull { it != nearest } ?: state.destinationNodeId
+                } else state.destinationNodeId
+                _uiState.update {
+                    it.copy(
+                        originNodeId = nearest,
+                        destinationNodeId = newDest,
+                        isGpsOriginActive = true,
+                        isGpsDestinationActive = if (newDest == nearest) false else it.isGpsDestinationActive,
+                        osmCenter = fix.coord,
+                        cameraMoveVersion = it.cameraMoveVersion + 1,
+                        locationStatusMessage = null
+                    )
+                }
+            } else {
+                val newOrigin = if (nearest == state.originNodeId) {
+                    state.activeCity.graph.nodes.keys.firstOrNull { it != nearest } ?: state.originNodeId
+                } else state.originNodeId
+                _uiState.update {
+                    it.copy(
+                        originNodeId = newOrigin,
+                        destinationNodeId = nearest,
+                        isGpsOriginActive = if (newOrigin == nearest) false else it.isGpsOriginActive,
+                        isGpsDestinationActive = true,
+                        osmCenter = fix.coord,
+                        cameraMoveVersion = it.cameraMoveVersion + 1,
+                        locationStatusMessage = null
+                    )
+                }
+            }
+            scheduleRecompute()
         }
     }
 
@@ -415,6 +696,7 @@ class ShadePathViewModel(application: Application) : AndroidViewModel(applicatio
 
     override fun onCleared() {
         super.onCleared()
+        locationTracker.stopUpdates()
         stopAnimation()
         recomputeJob?.cancel()
         loadJob?.cancel()
