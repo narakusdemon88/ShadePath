@@ -33,6 +33,7 @@ import com.shadepath.app.model.ComputedRoute
 import com.shadepath.app.model.LocalPoint
 import com.shadepath.app.model.RouteType
 import com.shadepath.app.model.ShadowScene
+import com.shadepath.app.model.UserLocationFix
 import com.shadepath.app.model.WayKind
 import com.shadepath.app.ui.theme.IndigoShadow
 import com.shadepath.app.ui.theme.MapArcadeFill
@@ -60,7 +61,7 @@ import kotlin.math.sin
 /**
  * Interactive vector cartographic map rendered with Jetpack Compose Canvas.
  * Draws city terrain, parks, roads, covered arcades, cast building & tree shadows,
- * multi-route previews, and per-segment Shaded vs Sunlit route coloring.
+ * multi-route previews, live GPS blue dot, and per-segment Shaded vs Sunlit route coloring.
  */
 @Composable
 fun InteractiveShadeMap(
@@ -70,6 +71,7 @@ fun InteractiveShadeMap(
     selectedRouteType: RouteType,
     originNodeId: String,
     destinationNodeId: String,
+    userLocation: UserLocationFix? = null,
     onMapTap: (LocalPoint) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -332,6 +334,35 @@ fun InteractiveShadeMap(
                 drawCircle(color = SunCoral, radius = 11f, center = pos)
                 drawCircle(color = Color.White, radius = 4f, center = pos)
                 drawPinLabel(drawContext.canvas.nativeCanvas, labelPaint, "END", pos.x, pos.y - 21f, SunCoral)
+            }
+
+            // 10b. Live GPS blue dot + accuracy halo
+            userLocation?.let { fix ->
+                val localPos = city.projection.toLocal(fix.coord)
+                val screenPos = transform.toScreen(localPos)
+                if (screenPos.x in -40f..(size.width + 40f) && screenPos.y in -40f..(size.height + 40f)) {
+                    if (fix.accuracyMeters > 0f) {
+                        val accPx = (fix.accuracyMeters * pxPerMeter).coerceIn(18f, 180f)
+                        drawCircle(color = Color(0xFF2563EB).copy(alpha = 0.14f), radius = accPx, center = screenPos)
+                        drawCircle(color = Color(0xFF2563EB).copy(alpha = 0.35f), radius = accPx, center = screenPos, style = Stroke(1.8f))
+                    }
+                    fix.bearingDeg?.let { brg ->
+                        val rad = Math.toRadians(brg.toDouble())
+                        val tip = Offset(
+                            screenPos.x + (sin(rad) * 22.0).toFloat(),
+                            screenPos.y - (cos(rad) * 22.0).toFloat()
+                        )
+                        drawLine(
+                            color = Color(0xFF2563EB),
+                            start = screenPos,
+                            end = tip,
+                            strokeWidth = 4.5f,
+                            cap = StrokeCap.Round
+                        )
+                    }
+                    drawCircle(color = Color.White, radius = 13f, center = screenPos)
+                    drawCircle(color = Color(0xFF2563EB), radius = 9f, center = screenPos)
+                }
             }
 
             // 11. Subtle sun ray indicator along top-left edge so users see sun origin immediately

@@ -608,7 +608,7 @@ class ShadePathViewModel(application: Application) : AndroidViewModel(applicatio
                         originNodeId = nearest,
                         destinationNodeId = newDest,
                         isGpsOriginActive = true,
-                        isGpsDestinationActive = if (newDest == nearest) false else it.isGpsDestinationActive,
+                        isGpsDestinationActive = false,
                         osmCenter = fix.coord,
                         cameraMoveVersion = it.cameraMoveVersion + 1,
                         locationStatusMessage = null
@@ -622,7 +622,7 @@ class ShadePathViewModel(application: Application) : AndroidViewModel(applicatio
                     it.copy(
                         originNodeId = newOrigin,
                         destinationNodeId = nearest,
-                        isGpsOriginActive = if (newOrigin == nearest) false else it.isGpsOriginActive,
+                        isGpsOriginActive = false,
                         isGpsDestinationActive = true,
                         osmCenter = fix.coord,
                         cameraMoveVersion = it.cameraMoveVersion + 1,

@@ -19,6 +19,7 @@ import com.shadepath.app.model.LatLng
 import com.shadepath.app.model.LocalPoint
 import com.shadepath.app.model.RouteType
 import com.shadepath.app.model.ShadowScene
+import com.shadepath.app.model.UserLocationFix
 import com.shadepath.app.model.WayKind
 import org.osmdroid.config.Configuration
 import org.osmdroid.events.MapEventsReceiver
@@ -36,8 +37,8 @@ import kotlin.math.sin
 /**
  * Live OpenStreetMap tile view powered by osmdroid (no API key required).
  * Renders real-world parks/shrine groves, covered arcades, cast building & tree shadows,
- * multi-route previews, per-segment shaded/sunlit routes, landmark pins, and a sun compass
- * directly over Tokyo & Fuchu street tiles.
+ * multi-route previews, per-segment shaded/sunlit routes, landmark pins, live GPS blue dot,
+ * and a sun compass directly over Tokyo & Fuchu street tiles.
  */
 @Composable
 fun OsmLiveMapView(
@@ -49,6 +50,7 @@ fun OsmLiveMapView(
     selectedRouteType: RouteType,
     originNodeId: String,
     destinationNodeId: String,
+    userLocation: UserLocationFix? = null,
     onMapTap: (LatLng) -> Unit,
     onLongPressLoad: (LatLng) -> Unit,
     onViewportCenterChanged: (LatLng) -> Unit,
@@ -82,7 +84,7 @@ fun OsmLiveMapView(
         }
     }
 
-    // Programmatically recenter when user picks a new Fuchu/Tokyo area preset
+    // Programmatically recenter when user picks a new Fuchu/Tokyo area preset or taps My Location
     LaunchedEffect(cameraMoveVersion) {
         mapView.controller.animateTo(GeoPoint(targetCenter.lat, targetCenter.lon), 16.6, 550L)
     }
@@ -124,7 +126,8 @@ fun OsmLiveMapView(
                     routes = routes,
                     selectedRouteType = selectedRouteType,
                     originNodeId = originNodeId,
-                    destinationNodeId = destinationNodeId
+                    destinationNodeId = destinationNodeId,
+                    userLocation = userLocation
                 )
             )
             view.invalidate()
@@ -138,7 +141,8 @@ private class ShadeVectorOverlay(
     private val routes: List<ComputedRoute>,
     private val selectedRouteType: RouteType,
     private val originNodeId: String,
-    private val destinationNodeId: String
+    private val destinationNodeId: String,
+    private val userLocation: UserLocationFix?
 ) : Overlay() {
 
     private val parkFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -301,6 +305,46 @@ private class ShadeVectorOverlay(
             pinFillPaint.color = 0xFFEA580C.toInt()
             canvas.drawCircle(p.x.toFloat(), p.y.toFloat(), 11.5f, pinFillPaint)
             drawPinLabel(canvas, "END", p.x.toFloat(), p.y - 22f, 0xFFEA580C.toInt())
+        }
+
+        // 7b. Live GPS blue dot + accuracy halo + optional bearing arrow
+        userLocation?.let { fix ->
+            val geo = GeoPoint(fix.coord.lat, fix.coord.lon)
+            proj.toPixels(geo, scratchPoint)
+            val ux = scratchPoint.x.toFloat()
+            val uy = scratchPoint.y.toFloat()
+
+            if (fix.accuracyMeters > 0f) {
+                val metersPerDegLat = 111_320.0
+                val offsetNorth = GeoPoint(fix.coord.lat + fix.accuracyMeters / metersPerDegLat, fix.coord.lon)
+                val edgePt = Point()
+                proj.toPixels(offsetNorth, edgePt)
+                val accRadiusPx = kotlin.math.hypot(
+                    (edgePt.x - scratchPoint.x).toDouble(),
+                    (edgePt.y - scratchPoint.y).toDouble()
+                ).toFloat().coerceIn(18f, 220f)
+                pinFillPaint.color = 0x222563EB
+                canvas.drawCircle(ux, uy, accRadiusPx, pinFillPaint)
+                compassPaint.style = Paint.Style.STROKE
+                compassPaint.strokeWidth = 2f
+                compassPaint.color = 0x552563EB
+                canvas.drawCircle(ux, uy, accRadiusPx, compassPaint)
+            }
+
+            fix.bearingDeg?.let { brg ->
+                val rad = Math.toRadians(brg.toDouble())
+                val bx = ux + (sin(rad) * 24.0).toFloat()
+                val by = uy - (cos(rad) * 24.0).toFloat()
+                compassPaint.style = Paint.Style.STROKE
+                compassPaint.strokeWidth = 5f
+                compassPaint.color = 0xCC2563EB.toInt()
+                canvas.drawLine(ux, uy, bx, by, compassPaint)
+            }
+
+            pinFillPaint.color = 0xFFFFFFFF.toInt()
+            canvas.drawCircle(ux, uy, 14f, pinFillPaint)
+            pinFillPaint.color = 0xFF2563EB.toInt()
+            canvas.drawCircle(ux, uy, 9.5f, pinFillPaint)
         }
 
         // 8. Fixed Sun Direction Compass on screen edge
