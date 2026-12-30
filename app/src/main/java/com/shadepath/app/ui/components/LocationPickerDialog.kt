@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Place
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.TouchApp
@@ -58,6 +59,7 @@ fun LocationPickerDialog(
     searchResults: List<OverpassRepository.PlaceResult>,
     isSearching: Boolean,
     onSelectLandmark: (Landmark) -> Unit,
+    onUseCurrentLocation: () -> Unit,
     onPickOnMap: () -> Unit,
     onSearchOsmPlace: (String) -> Unit,
     onLoadOsmLocation: (LatLng, String) -> Unit,
@@ -76,6 +78,24 @@ fun LocationPickerDialog(
             Column(modifier = Modifier.padding(18.dp)) {
                 Text(title, fontSize = 17.sp, fontWeight = FontWeight.ExtraBold, color = NightNavy)
                 Spacer(Modifier.height(10.dp))
+
+                Button(
+                    onClick = onUseCurrentLocation,
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2563EB)),
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MyLocation,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("Use my current location (GPS)", color = Color.White, fontWeight = FontWeight.SemiBold)
+                }
+
+                Spacer(Modifier.height(8.dp))
 
                 OutlinedButton(
                     onClick = onPickOnMap,

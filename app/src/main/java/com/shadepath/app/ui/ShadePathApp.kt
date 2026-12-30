@@ -1,10 +1,14 @@
 package com.shadepath.app.ui
 
+import android.Manifest
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,6 +25,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.GpsFixed
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Refresh
@@ -32,6 +39,7 @@ import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -41,9 +49,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.shadepath.app.model.LatLng
 import com.shadepath.app.model.MapMode
@@ -71,6 +82,39 @@ fun ShadePathApp(viewModel: ShadePathViewModel = viewModel()) {
     val state by viewModel.uiState.collectAsState()
     var viewportCenter by remember { mutableStateOf(state.osmCenter) }
 
+    val locationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { result ->
+        val granted = (result[Manifest.permission.ACCESS_FINE_LOCATION] == true) ||
+            (result[Manifest.permission.ACCESS_COARSE_LOCATION] == true)
+        viewModel.onLocationPermissionResult(granted)
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> viewModel.pauseLocationUpdates()
+                Lifecycle.Event.ON_RESUME -> viewModel.resumeLocationUpdatesIfTracking()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val requestMyLocation: () -> Unit = {
+        viewModel.onMyLocationButtonClick()
+        if (!viewModel.hasLocationPermission()) {
+            locationPermissionLauncher.launch(
+                arrayOf(
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION
+                )
+            )
+        }
+    }
+
     val pannedAwayFromLoaded = remember(viewportCenter, state.activeCity.origin) {
         val dLat = viewportCenter.lat - state.activeCity.origin.lat
         val dLon = viewportCenter.lon - state.activeCity.origin.lon
@@ -89,6 +133,7 @@ fun ShadePathApp(viewModel: ShadePathViewModel = viewModel()) {
                 selectedRouteType = state.selectedRouteType,
                 originNodeId = state.originNodeId,
                 destinationNodeId = state.destinationNodeId,
+                userLocation = state.userLocation,
                 onMapTap = viewModel::onOsmMapTap,
                 onLongPressLoad = { coord ->
                     viewModel.loadLiveOsmArea(coord, "Tokyo Custom Spot", radiusMeters = 420.0, recenterCamera = true)
@@ -104,6 +149,7 @@ fun ShadePathApp(viewModel: ShadePathViewModel = viewModel()) {
                 selectedRouteType = state.selectedRouteType,
                 originNodeId = state.originNodeId,
                 destinationNodeId = state.destinationNodeId,
+                userLocation = state.userLocation,
                 onMapTap = viewModel::onMapTap,
                 modifier = Modifier.fillMaxSize()
             )
@@ -207,9 +253,55 @@ fun ShadePathApp(viewModel: ShadePathViewModel = viewModel()) {
                     )
                 }
             }
+
+            state.locationStatusMessage?.let { gpsMsg ->
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color(0xFFEFF6FF),
+                    border = BorderStroke(1.dp, Color(0xFFBFDBFE)),
+                    modifier = Modifier
+                        .padding(top = 8.dp)
+                        .clickable { viewModel.dismissLocationMessage() }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (state.isWaitingForGpsFix) {
+                            CircularProgressIndicator(
+                                color = Color(0xFF2563EB),
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(13.dp)
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.GpsFixed,
+                                contentDescription = null,
+                                tint = Color(0xFF2563EB),
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                        Spacer(Modifier.width(7.dp))
+                        Text(
+                            text = gpsMsg,
+                            fontSize = 11.sp,
+                            color = Color(0xFF1E3A8A),
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Dismiss",
+                            tint = Color(0xFF1E3A8A).copy(alpha = 0.7f),
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
+                }
+            }
         }
 
-        // Right-edge compact map controls (Refresh OSM / Toggle vector view / Load Here after panning)
+        // Right-edge compact map controls (My Location GPS / Refresh OSM / Toggle vector view)
         Column(
             horizontalAlignment = Alignment.End,
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -217,6 +309,29 @@ fun ShadePathApp(viewModel: ShadePathViewModel = viewModel()) {
                 .align(Alignment.CenterEnd)
                 .padding(end = 12.dp, bottom = 92.dp)
         ) {
+            SmallFloatingActionButton(
+                onClick = requestMyLocation,
+                containerColor = if (state.isGpsOriginActive || state.isLocationTracking) {
+                    Color(0xFF2563EB)
+                } else {
+                    Color.White
+                },
+                contentColor = if (state.isGpsOriginActive || state.isLocationTracking) {
+                    Color.White
+                } else {
+                    Color(0xFF2563EB)
+                }
+            ) {
+                if (state.isWaitingForGpsFix) {
+                    CircularProgressIndicator(
+                        color = if (state.isLocationTracking) Color.White else Color(0xFF2563EB),
+                        strokeWidth = 2.2.dp,
+                        modifier = Modifier.size(18.dp)
+                    )
+                } else {
+                    Icon(Icons.Rounded.MyLocation, contentDescription = "My location (GPS)")
+                }
+            }
             SmallFloatingActionButton(
                 onClick = viewModel::forceRefreshCurrentArea,
                 containerColor = Color.White,
@@ -254,7 +369,7 @@ fun ShadePathApp(viewModel: ShadePathViewModel = viewModel()) {
                 },
                 containerColor = ShadeTeal,
                 contentColor = Color.White,
-                icon = { Icon(Icons.Rounded.MyLocation, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                icon = { Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp)) },
                 text = { Text("Load shade data here", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
             )
         }
@@ -306,20 +421,32 @@ fun ShadePathApp(viewModel: ShadePathViewModel = viewModel()) {
 
         // 5. Landmark / Tokyo search location picker dialog
         if (state.showLocationPickerFor != MapTapTarget.NONE) {
+            val pickerTarget = state.showLocationPickerFor
             LocationPickerDialog(
-                target = state.showLocationPickerFor,
+                target = pickerTarget,
                 areaName = state.activeCity.name.replace(" (Offline Preview)", ""),
                 landmarks = state.activeCity.landmarks,
                 searchResults = state.osmSearchResults,
                 isSearching = state.isSearchingPlace,
                 onSelectLandmark = { lm ->
-                    if (state.showLocationPickerFor == MapTapTarget.ORIGIN) {
+                    if (pickerTarget == MapTapTarget.ORIGIN) {
                         viewModel.setOriginNode(lm.nodeId)
                     } else {
                         viewModel.setDestinationNode(lm.nodeId)
                     }
                 },
-                onPickOnMap = { viewModel.startMapTapSelection(state.showLocationPickerFor) },
+                onUseCurrentLocation = {
+                    viewModel.useCurrentLocationAs(pickerTarget)
+                    if (!viewModel.hasLocationPermission()) {
+                        locationPermissionLauncher.launch(
+                            arrayOf(
+                                Manifest.permission.ACCESS_FINE_LOCATION,
+                                Manifest.permission.ACCESS_COARSE_LOCATION
+                            )
+                        )
+                    }
+                },
+                onPickOnMap = { viewModel.startMapTapSelection(pickerTarget) },
                 onSearchOsmPlace = viewModel::searchPlace,
                 onLoadOsmLocation = { coord, name ->
                     viewModel.clearOsmSearch()
