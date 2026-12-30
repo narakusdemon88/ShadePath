@@ -20,6 +20,7 @@ No API keys are required: map tiles, pedestrian networks, buildings, trees, park
   - Curated area presets for **Fuchu** (Fuchu Station, Okunitama Shrine, Fuchuhommachi, Bubaigawara, Fuchu-no-Mori Park, Higashi-Fuchu, Fuchukeiba-seimommae), **West Tokyo Suburbs** (Chofu, Kunitachi, Tachikawa, Kichijoji), and **Central Tokyo** (Shinjuku, Shibuya, Tokyo Station).
   - Includes a lightweight **Fuchu Offline Preview** fallback until live Overpass data finishes downloading.
 - **Interactive Controls**
+  - **Live GPS (`DeviceLocationTracker.kt`)**: Built-in Android `LocationManager` tracker (Fused/GPS/Network fallback, zero Play Services dependency) with a moving blue dot, accuracy halo, heading indicator, **My Location** FAB, and **"Use my current location (GPS)"** option inside the start/destination picker. Automatically pauses in the background and reloads nearby OSM data when inside Greater Tokyo.
   - Time-of-day slider (5:00 AM – 9:00 PM) with play/pause sun animation, Summer/Winter presets, date picker, and "Now" button.
   - Live `osmdroid` map overlay with sun direction compass, dashed comparison previews, tap-to-route, long-press area loading, and **Load shade data here** when panning.
 
